@@ -2,7 +2,6 @@
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-339933?style=flat-square&logo=node.js&logoColor=white)
-![npm](https://img.shields.io/npm/v/@kud/cli-safe?style=flat-square&color=CB3837)
 ![MIT](https://img.shields.io/badge/licence-MIT-22C55E?style=flat-square)
 
 **Small, dependency-free safety helpers for Node CLIs and MCP servers: terminal-safe text, secret files, URL path segments, shell quoting.**
@@ -10,6 +9,8 @@
 [Why](#-why) • [Features](#-features) • [Quick Start](#-quick-start) • [API Reference](#-api-reference) • [Development](#-development)
 
 </div>
+
+> **Prototype.** This package is not published on npm and nothing uses it yet. Whether it will be is undecided, and the API may change.
 
 ## 🤔 Why
 
@@ -34,8 +35,12 @@ There are no runtime dependencies, so adding it adds nothing else to your tree.
 
 ## 🚀 Quick Start
 
+The package is not on npm, so build it from a checkout and install that directory:
+
 ```sh
-npm install @kud/cli-safe
+git clone https://github.com/kud/cli-safe && cd cli-safe
+npm ci && npm run build
+cd ../my-cli && npm install ../cli-safe
 ```
 
 ```ts
@@ -94,7 +99,9 @@ Writes `data` (a string, or bytes) so only its owner can read it:
 3. The temporary file is renamed over `path`. Readers see the old file or the new one, never half of either. A symbolic link at `path` is replaced, not written through.
 4. `path` is set to 0600, so a file that used to be world-readable is not any more.
 
-On failure the temporary file is removed and the error rethrown. On Windows the modes are ignored by the file system; the write is still atomic.
+On failure the temporary file is removed and an `Error` is thrown with the `code`, `errno` and `syscall` of the one Node raised (`Cannot write the secret file: EACCES`). It leaves out the path and the data, which Node's own messages can quote.
+
+**Windows is unverified.** The package has never been run there. The modes are ignored by its file system, so the file is protected only by the permissions of its directory.
 
 #### `readSecretFile(path, { encoding?, onInsecureMode? })`
 
@@ -106,7 +113,7 @@ Returns `{ data, mode, insecureMode }`. `insecureMode` is `true` when group or o
 | `"throw"`          | throws `InsecureFileModeError` (`file`, `mode`) and returns nothing |
 | `"ignore"`         | reports it in the result only                                     |
 
-`encoding` defaults to `"utf8"`; `null` returns a `Buffer`. The mode is read from the open descriptor, so it describes the bytes returned. Neither the warning nor the error ever contains the file's contents.
+`encoding` defaults to `"utf8"`; `null` returns a `Buffer`. The mode is read from the open descriptor, so it describes the bytes returned. Neither the warning nor any error message contains the file's path or contents; add the path yourself if your users need it. Other failures are reported the way `writeSecretFile` does it.
 
 ### 🧭 URLs
 
@@ -116,7 +123,7 @@ Returns `encodeURIComponent(value)` for a string or a finite number. Throws `Uns
 
 #### `joinUrlPath(base, ...segments)`
 
-Appends each segment through `safePathSegment`, with exactly one `/` after the base. `base` is an absolute URL (its query and fragment are kept) or a path starting with `/`.
+Appends each segment through `safePathSegment`, with exactly one `/` after the base. `base` is an absolute URL (its query and fragment are kept) or a path starting with `/`. A base with no path to append to (`mailto:…`), and a path that is or resolves to `//host`, throw `INVALID_URL`.
 
 ```ts
 joinUrlPath("https://ci.example.com/api/", "job", "my job", 7)
@@ -125,11 +132,19 @@ joinUrlPath("https://ci.example.com/api/", "job", "my job", 7)
 
 #### `assertSameOrigin(url, base)`
 
-Resolves `url` against `base` and returns it, or throws `UnsafeInputError` (`CROSS_ORIGIN`) when scheme, host or port differ. Use it before following a link the server sent back. `https` to `http` counts as a different origin, and URLs with no origin (`file:`, `data:`) never match.
+Resolves `url` against `base` and returns it, or throws `UnsafeInputError` (`CROSS_ORIGIN`) when scheme, host or port differ. Use it before following a link the server sent back. `https` to `http` counts as a different origin, and URLs with no origin (`file:`, `data:`, `blob:`) never match.
 
 #### `assertSecureBaseUrl(url, { allowLocalhost?, onInsecure? })`
 
-Checks a base URL that credentials will be sent to and returns it parsed. `https:` passes. `http:` throws `INSECURE_URL`, or with `onInsecure: "warn"` emits a process warning instead; with `allowLocalhost: true` it passes for `localhost`, `*.localhost`, `127.0.0.0/8` and `[::1]`. Any other scheme always throws.
+Checks a base URL that credentials will be sent to and returns it parsed. `https:` passes. `http:` throws `INSECURE_URL`, or with `onInsecure: "warn"` emits a process warning instead; with `allowLocalhost: true` it passes for `localhost`, `127.0.0.0/8` and `[::1]`, and nothing else. Any other scheme always throws.
+
+| Spelling | With `allowLocalhost` |
+| --- | --- |
+| `127.1`, `2130706433`, `0177.0.0.1`, `0x7f.0.0.1`, `127.0.0.1.` | accepted: the URL parser turns them into `127.0.0.1` |
+| `*.localhost`, `localhost.` | refused: the system resolver decides where they lead |
+| `[::ffff:127.0.0.1]`, `0.0.0.0`, `[::]` | refused: the operating system decides where they lead |
+
+Use the URL it returns rather than the string you passed: another parser may read `0177.0.0.1` as a different address.
 
 #### `stripAuthOnCrossOriginRedirect(headers, from, to, { sensitiveHeaders? })`
 
@@ -140,14 +155,17 @@ Returns a copy of `headers` for a request moving from `from` to `to`. When the o
 `fetch` that follows redirects itself (`redirect: "manual"`), so credentials stay where they belong:
 
 - on a move to another origin, credential headers and `sensitiveHeaders` are dropped, or with `sameOriginOnly` the redirect is refused (`CROSS_ORIGIN`)
-- a redirect from `https:` to anything else is refused (`INSECURE_REDIRECT`)
+- a redirect from `https:` to anything else, or from `http:` to anything but `http:` and `https:`, is refused (`INSECURE_REDIRECT`)
+- credentials in the URL or in a redirect's target are refused (`INVALID_URL`): send them in a header
 - a 307 or 308 that would resend a request body to another origin is refused (`CROSS_ORIGIN`), since the body may hold credentials
 - 303, and 301 or 302 after a POST, continue as GET without a body
-- more than `maxRedirects` (default 5) throws `TOO_MANY_REDIRECTS`
+- more than `maxRedirects` (default 5, 0 for none) throws `TOO_MANY_REDIRECTS`; a value that is not a whole number of 0 or more, `NaN` and `Infinity` included, throws a `RangeError` before any request
 
 #### Errors
 
-Every refusal above is an `UnsafeInputError` with a `code`: `UNSAFE_PATH_SEGMENT`, `INVALID_URL`, `CROSS_ORIGIN`, `INSECURE_URL`, `INSECURE_REDIRECT`, `TOO_MANY_REDIRECTS` or `UNSAFE_SHELL_ARGUMENT`. Messages name origins only, never credentials, paths or query strings.
+A refused input is an `UnsafeInputError` with a `code`: `UNSAFE_PATH_SEGMENT`, `INVALID_URL`, `CROSS_ORIGIN`, `INSECURE_URL`, `INSECURE_REDIRECT`, `TOO_MANY_REDIRECTS` or `UNSAFE_SHELL_ARGUMENT`. A misused option or an invalid header is a `TypeError` or a `RangeError`, and a failure to read or write a secret file is an `Error` with Node's `code`.
+
+Messages say which rule was broken and never repeat any part of what was passed in: no value, path, query, credential, host or scheme. A host is left out because an unescaped `/` in a token makes its first half the host. This covers the errors of `Headers`, `Request` and the file system too, which quote their input. The one exception is what `fetch` raises once a request is under way, such as a failed name lookup: it is passed on unchanged and can name the host.
 
 ### 🐚 Shell and AppleScript
 

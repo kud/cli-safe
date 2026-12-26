@@ -15,10 +15,10 @@ const res = await safeFetch(joinUrlPath(base, "projects", name), {
 | Function | Behaviour |
 | --- | --- |
 | `safePathSegment(value)` | `encodeURIComponent` of a string or finite number; refuses `""`, `.`, `..`, `/`, `\`, NUL and ill-formed Unicode. |
-| `joinUrlPath(base, ...segments)` | Appends safe segments to an absolute URL (query and fragment kept) or a `/` path. |
+| `joinUrlPath(base, ...segments)` | Appends safe segments to an absolute URL (query and fragment kept) or a `/` path. Refuses a base with no path, and a path that resolves to `//host`. |
 | `assertSameOrigin(url, base)` | Resolves `url` against `base`; throws `CROSS_ORIGIN` unless scheme, host and port match. |
-| `assertSecureBaseUrl(url, { allowLocalhost?, onInsecure? })` | Requires `https:`; `http:` throws `INSECURE_URL` (or warns), except on loopback hosts with `allowLocalhost`. |
+| `assertSecureBaseUrl(url, { allowLocalhost?, onInsecure? })` | Requires `https:`; `http:` throws `INSECURE_URL` (or warns), except on `localhost`, `127.0.0.0/8` and `[::1]` with `allowLocalhost`. `*.localhost`, `localhost.` and `[::ffff:127.0.0.1]` are refused. |
 | `stripAuthOnCrossOriginRedirect(headers, from, to, { sensitiveHeaders? })` | A copy of the headers, without credential headers when the origin changes. |
-| `safeFetch(url, init?, options?)` | `fetch` that follows redirects itself: drops credentials across origins (or refuses with `sameOriginOnly`), refuses HTTPS downgrades and cross-origin body resends, caps redirects. |
+| `safeFetch(url, init?, options?)` | `fetch` that follows redirects itself: drops credentials across origins (or refuses with `sameOriginOnly`), refuses HTTPS downgrades, other schemes, credentials in URLs and cross-origin body resends. `maxRedirects` must be a whole number (default 5); `NaN` and `Infinity` are refused. |
 
-Every refusal is an `UnsafeInputError` with a `code`. Messages name origins only, never credentials, paths or queries.
+A refused input is an `UnsafeInputError` with a `code`; a misused option or an invalid header is a `TypeError` or a `RangeError`. Messages never repeat any part of what was passed in, not even a host. What `fetch` raises once a request is under way is passed on unchanged.
