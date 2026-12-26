@@ -20,6 +20,37 @@ export interface WriteSecretFileOptions {
 
 const isWindows = () => process.platform === "win32"
 
+// Node's own errors quote the path, and for a value of the wrong type the value
+// itself. Only what identifies the failure is passed on.
+const withoutValues = <T>(action: string, run: () => T): T => {
+  try {
+    return run()
+  } catch (error) {
+    if (error instanceof InsecureFileModeError) throw error
+    const { code, errno, syscall } = error as NodeJS.ErrnoException
+    throw Object.assign(
+      new Error(`Cannot ${action} the secret file: ${code ?? "unexpected error"}`),
+      { code, errno, syscall },
+    )
+  }
+}
+
+/**
+ * The directories mkdir made, from `dir` up to `first`. Should the walk reach
+ * the root without meeting `first` (a path spelled another way), only `dir` is
+ * certain to be new, and nothing above it may be touched.
+ */
+const createdDirectories = (dir: string, first: string): string[] => {
+  const created = [dir]
+  for (let d = dir; d !== first; ) {
+    const parent = path.dirname(d)
+    if (parent === d) return [dir]
+    created.push(parent)
+    d = parent
+  }
+  return created
+}
+
 /**
  * Write a file only its owner can read, atomically.
  *
@@ -29,32 +60,38 @@ const isWindows = () => process.platform === "win32"
  *   0600 with O_EXCL, fsynced, then renamed over `file`.
  * - The result is 0600 whether or not `file` existed before.
  *
- * On Windows the modes are ignored by the file system; the write is still
- * atomic.
+ * On Windows, which is unverified, the file system ignores the modes; the write
+ * is still meant to be atomic.
+ *
+ * A failure throws an `Error` with the `code`, `errno` and `syscall` of the one
+ * Node raised, and a message without the path or the data.
  */
 export const writeSecretFile = (
   file: string,
   data: string | Uint8Array,
   options: WriteSecretFileOptions = {},
+): void => withoutValues("write", () => write(file, data, options))
+
+const write = (
+  file: string,
+  data: string | Uint8Array,
+  options: WriteSecretFileOptions,
 ): void => {
   const target = path.resolve(file)
   const dir = path.dirname(target)
 
   const firstCreated = fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  if (firstCreated !== undefined) {
-    // mkdir's mode is filtered by the umask; set it on every directory made.
-    for (let d = dir; ; d = path.dirname(d)) {
-      fs.chmodSync(d, 0o700)
-      if (d === firstCreated) break
-    }
-  }
+  // mkdir's mode is filtered by the umask; set it on every directory made.
+  if (firstCreated !== undefined)
+    for (const d of createdDirectories(dir, firstCreated)) fs.chmodSync(d, 0o700)
 
   const tmp = path.join(
     dir,
     `.${path.basename(target)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
   )
+  // Outside the try: when this fails, whatever is at `tmp` is not ours to remove.
+  const fd = fs.openSync(tmp, "wx", 0o600)
   try {
-    const fd = fs.openSync(tmp, "wx", 0o600)
     try {
       // The umask can only have narrowed 0600; make it exact.
       fs.fchmodSync(fd, 0o600)
@@ -109,27 +146,30 @@ export interface SecretFileContents<T extends string | Buffer = string> {
   insecureMode: boolean
 }
 
-/** Raised by `readSecretFile` with `onInsecureMode: "throw"`. */
+/**
+ * Raised by `readSecretFile` with `onInsecureMode: "throw"`. The path is in
+ * `file`, not in the message.
+ */
 export class InsecureFileModeError extends Error {
   code = "INSECURE_FILE_MODE" as const
   constructor(
     readonly file: string,
     readonly mode: number,
   ) {
-    super(
-      `${file} is mode ${formatMode(mode)}, readable beyond its owner; run chmod 600 on it`,
-    )
+    super(insecureModeMessage(mode))
     this.name = "InsecureFileModeError"
   }
 }
 
-const formatMode = (mode: number) => `0${mode.toString(8).padStart(3, "0")}`
+const insecureModeMessage = (mode: number) =>
+  `Secret file has mode 0${mode.toString(8).padStart(3, "0")}, open beyond its owner; run chmod 600 on it`
 
 /**
  * Read a secret file and report whether its mode is wider than 0600.
  *
  * The mode is taken from the open file descriptor, so it describes the file
- * whose bytes are returned even if the path is swapped meanwhile.
+ * whose bytes are returned even if the path is swapped meanwhile. A failure is
+ * reported the way `writeSecretFile` does it.
  */
 export function readSecretFile(
   file: string,
@@ -143,6 +183,13 @@ export function readSecretFile(
   file: string,
   options: ReadSecretFileOptions = {},
 ): SecretFileContents<string | Buffer> {
+  return withoutValues("read", () => read(file, options))
+}
+
+const read = (
+  file: string,
+  options: ReadSecretFileOptions,
+): SecretFileContents<string | Buffer> => {
   const { encoding = "utf8", onInsecureMode = "warn" } = options
   const fd = fs.openSync(file, "r")
   try {
@@ -151,10 +198,7 @@ export function readSecretFile(
     if (insecureMode) {
       if (onInsecureMode === "throw") throw new InsecureFileModeError(file, mode)
       if (onInsecureMode === "warn")
-        process.emitWarning(
-          `${file} is mode ${formatMode(mode)}, readable beyond its owner; run chmod 600 on it`,
-          { code: "INSECURE_FILE_MODE" },
-        )
+        process.emitWarning(insecureModeMessage(mode), { code: "INSECURE_FILE_MODE" })
     }
     const raw = fs.readFileSync(fd)
     const data = encoding === null ? raw : raw.toString(encoding)

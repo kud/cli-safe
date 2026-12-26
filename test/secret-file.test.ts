@@ -102,6 +102,61 @@ describe.runIf(posix)("writeSecretFile", () => {
     expect(fs.readdirSync(root)).toEqual(["occupied"])
   })
 
+  it("never touches a directory it did not create, whatever mkdir reports", () => {
+    // As if mkdir spelled the first directory it made another way.
+    const realMkdir = fs.mkdirSync
+    vi.spyOn(fs, "mkdirSync").mockImplementation(((p: fs.PathLike, o: fs.MakeDirectoryOptions) => {
+      realMkdir(p, o)
+      return "/spelled/otherwise"
+    }) as typeof fs.mkdirSync)
+    const changed: string[] = []
+    vi.spyOn(fs, "chmodSync").mockImplementation((p) => {
+      changed.push(String(p))
+      // Stops a loop that walked past the root.
+      if (changed.length > 50) throw new Error("no root guard")
+    })
+    const file = path.join(root, "x", "y", "secret")
+    writeSecretFile(file, "s")
+    expect(changed).toEqual([path.dirname(file), file])
+    vi.restoreAllMocks()
+    expect(mode(path.dirname(file))).toBe(0o700)
+    expect(mode(path.join(root, "x"))).toBe(0o700)
+  })
+
+  it("never removes a file it did not create", () => {
+    const real = fs.openSync
+    let taken = ""
+    vi.spyOn(fs, "openSync").mockImplementation(((p: fs.PathLike, flags: fs.OpenMode, m?: fs.Mode) => {
+      if (flags === "wx") fs.writeFileSync((taken = String(p)), "someone else's")
+      return real(p, flags, m)
+    }) as typeof fs.openSync)
+    expect(() => writeSecretFile(path.join(root, "secret"), "s")).toThrow(/EEXIST/)
+    expect(fs.readFileSync(taken, "utf8")).toBe("someone else's")
+  })
+
+  it("keeps the code of a file system error, without the path", () => {
+    fs.writeFileSync(path.join(root, "file"), "")
+    let caught: unknown
+    try {
+      writeSecretFile(path.join(root, "file", "sub", "secret"), "s")
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toMatchObject({ code: "ENOTDIR", syscall: "mkdir", message: "Cannot write the secret file: ENOTDIR" })
+    expect(caught).toHaveProperty("errno")
+    expect(caught).not.toHaveProperty("path")
+  })
+
+  it("reports an error that has no code", () => {
+    vi.spyOn(fs, "renameSync").mockImplementation(() => {
+      throw new Error("odd")
+    })
+    expect(() => writeSecretFile(path.join(root, "secret"), "s")).toThrow(
+      "Cannot write the secret file: unexpected error",
+    )
+    expect(fs.readdirSync(root)).toEqual([])
+  })
+
   it("still succeeds when the directory cannot be fsynced", () => {
     const real = fs.fsyncSync
     let calls = 0

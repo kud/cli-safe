@@ -108,6 +108,17 @@ describe("joinUrlPath", () => {
     expect(joinUrlPath("https://h.example/api", "?admin=1")).toBe("https://h.example/api/%3Fadmin%3D1")
   })
 
+  it("refuses a base that would be, or would become, protocol-relative", () => {
+    // The URL parser drops the tab, and collapses "/." and "a/..".
+    for (const base of ["/\t/evil.example/a", "/.//evil.example", "/a/..//evil.example"])
+      expect(codeOf(() => joinUrlPath(base, "x"))).toBe("INVALID_URL")
+  })
+
+  it("refuses a base whose scheme has no path to append to", () => {
+    for (const base of ["mailto:someone", "user:password@host"])
+      expect(codeOf(() => joinUrlPath(base, "x"))).toBe("INVALID_URL")
+  })
+
   it("refuses a protocol-relative or unparseable base, without echoing it", () => {
     for (const base of ["//evil.example/x", "/\\evil.example", "not a url", "relative/path"]) {
       let message = ""
@@ -152,6 +163,10 @@ describe("assertSameOrigin", () => {
   it("refuses URLs without an origin", () => {
     expect(codeOf(() => assertSameOrigin("file:///etc/hosts", "file:///etc/"))).toBe("CROSS_ORIGIN")
     expect(codeOf(() => assertSameOrigin("data:text/plain,x", base))).toBe("CROSS_ORIGIN")
+    // A blob: URL reports the origin of the page that made it.
+    expect(codeOf(() => assertSameOrigin("blob:https://api.example.com/id", base))).toBe("CROSS_ORIGIN")
+    const blob = "blob:https://api.example.com/id"
+    expect(codeOf(() => assertSameOrigin(blob, blob))).toBe("CROSS_ORIGIN")
   })
 
   it("never puts credentials, paths or queries in the message", () => {
@@ -161,8 +176,8 @@ describe("assertSameOrigin", () => {
     } catch (e) {
       message = (e as Error).message
     }
-    expect(message).toContain("https://evil.example")
-    expect(message).not.toMatch(/secretpw|token|abc|key|\/p|\/q/)
+    expect(message).toContain("another origin")
+    expect(message).not.toMatch(/evil|api\.example|secretpw|token|abc|key|\/p|\/q/)
   })
 
   it("refuses an invalid base", () => {
@@ -183,8 +198,8 @@ describe("assertSecureBaseUrl", () => {
       expect((e as UnsafeInputError).code).toBe("INSECURE_URL")
       message = (e as Error).message
     }
-    expect(message).toContain("http://ci.example.com")
-    expect(message).not.toMatch(/hunter2|path/)
+    expect(message).toContain("plain HTTP")
+    expect(message).not.toMatch(/hunter2|path|ci\.example/)
   })
 
   it("refuses localhost unless allowed", () => {
@@ -192,12 +207,40 @@ describe("assertSecureBaseUrl", () => {
     for (const url of [
       "http://localhost:8080",
       "http://LOCALHOST",
-      "http://app.localhost",
       "http://127.0.0.1:3000",
       "http://127.1.2.3",
       "http://[::1]:9000",
     ])
       expect(assertSecureBaseUrl(url, { allowLocalhost: true }).protocol).toBe("http:")
+  })
+
+  it("accepts every spelling the URL parser turns into 127.0.0.0/8 or [::1]", () => {
+    for (const [url, hostname] of [
+      ["http://127.0.0.1.", "127.0.0.1"],
+      ["http://127.1", "127.0.0.1"],
+      ["http://2130706433", "127.0.0.1"],
+      ["http://0177.0.0.1", "127.0.0.1"],
+      ["http://0x7f.0.0.1", "127.0.0.1"],
+      ["http://127.255.255.254", "127.255.255.254"],
+      ["http://[0:0:0:0:0:0:0:1]", "[::1]"],
+    ] as const)
+      // The returned URL carries the canonical host, so that is what is contacted.
+      expect(assertSecureBaseUrl(url, { allowLocalhost: true }).hostname).toBe(hostname)
+  })
+
+  it("refuses names and addresses that are only sometimes loopback", () => {
+    for (const url of [
+      "http://app.localhost",
+      "http://localhost.",
+      "http://app.localhost.",
+      "http://[::ffff:127.0.0.1]",
+      "http://[::127.0.0.1]",
+      "http://[::]",
+      "http://0",
+      "http://128.0.0.1",
+      "http://127.0.0.1@evil.example",
+    ])
+      expect(codeOf(() => assertSecureBaseUrl(url, { allowLocalhost: true }))).toBe("INSECURE_URL")
   })
 
   it("does not mistake look-alike hosts for loopback", () => {
@@ -440,6 +483,47 @@ describe("safeFetch rules", () => {
     expect(await asyncCodeOf(safeFetch("http://a.example/", {}, { fetch: plain.impl, sameOriginOnly: true }))).toBe(
       "CROSS_ORIGIN",
     )
+  })
+
+  it("refuses a redirect to anything but http and https", async () => {
+    for (const location of ["data:text/plain,x", "file:///etc/hosts", "blob:http://a.example/id"]) {
+      const { impl, calls } = fakeFetch({ "http://a.example/": [302, location] })
+      expect(await asyncCodeOf(safeFetch("http://a.example/", {}, { fetch: impl }))).toBe("INSECURE_REDIRECT")
+      expect(calls).toHaveLength(1)
+    }
+  })
+
+  it("refuses credentials in the URL and in a redirect", async () => {
+    const { impl, calls } = fakeFetch({ "https://a.example/": [302, "https://u:p@a.example/2"] })
+    expect(await asyncCodeOf(safeFetch("https://u:p@a.example/", {}, { fetch: impl }))).toBe("INVALID_URL")
+    expect(calls).toHaveLength(0)
+    expect(await asyncCodeOf(safeFetch("https://a.example/", {}, { fetch: impl }))).toBe("INVALID_URL")
+    expect(calls).toHaveLength(1)
+  })
+
+  it("refuses a maxRedirects that is not a finite whole number, before any request", async () => {
+    for (const maxRedirects of [NaN, Infinity, -Infinity, -1, 1.5, 1e308, "5", {}]) {
+      let calls = 0
+      // Stops by itself, so that a missing cap fails the test instead of hanging it.
+      const loop = (async () => {
+        if (++calls > 50) throw new Error("no cap")
+        return new Response(null, { status: 302, headers: { location: "/" } })
+      }) as unknown as typeof fetch
+      await expect(
+        safeFetch("https://a.example/", {}, { fetch: loop, maxRedirects: maxRedirects as number }),
+      ).rejects.toThrow(RangeError)
+      expect(calls).toBe(0)
+    }
+  })
+
+  it("follows none with maxRedirects 0, and 5 by default", async () => {
+    for (const [maxRedirects, expected] of [[0, 1], [undefined, 6]] as const) {
+      const { impl, calls } = fakeFetch({ "https://a.example/": [302, "/"] })
+      expect(await asyncCodeOf(safeFetch("https://a.example/", {}, { fetch: impl, maxRedirects }))).toBe(
+        "TOO_MANY_REDIRECTS",
+      )
+      expect(calls).toHaveLength(expected)
+    }
   })
 
   it("follows up to maxRedirects and refuses an invalid start URL", async () => {

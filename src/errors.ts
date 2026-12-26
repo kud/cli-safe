@@ -11,8 +11,11 @@ export type UnsafeInputCode =
 /**
  * Raised when an input would not be used the way the caller meant: a path
  * segment that walks elsewhere, a URL on another origin or over plain HTTP, a
- * shell argument that cannot be represented. Messages never contain
- * credentials, URL paths or queries.
+ * shell argument that cannot be represented.
+ *
+ * ⚠ Messages say which rule was broken and never repeat any part of the input,
+ * not even a host or a scheme: `user:password@host` parses with the user name
+ * as its scheme, and an unescaped "/" in a token makes its first half the host.
  */
 export class UnsafeInputError extends Error {
   constructor(
