@@ -10,8 +10,6 @@
 
 </div>
 
-> **Prototype.** This package is not published on npm and nothing uses it yet. Whether it will be is undecided, and the API may change.
-
 ## 🤔 Why
 
 Every command-line tool that talks to a server ends up writing the same few guards, and each one is easy to get slightly wrong. This package holds them once, tested, so a tool can import them instead of repeating them. They prevent these classes of bug:
@@ -35,12 +33,8 @@ There are no runtime dependencies, so adding it adds nothing else to your tree.
 
 ## 🚀 Quick Start
 
-The package is not on npm, so build it from a checkout and install that directory:
-
 ```sh
-git clone https://github.com/kud/cli-safe && cd cli-safe
-npm ci && npm run build
-cd ../my-cli && npm install ../cli-safe
+npm install @kud/cli-safe
 ```
 
 ```ts

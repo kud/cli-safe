@@ -5,8 +5,6 @@ description: Small, dependency-free safety helpers for Node CLIs and MCP servers
 
 `@kud/cli-safe` holds the guards every command-line tool or MCP server that talks to a remote service ends up writing: printing untrusted text to a terminal, storing a token on disk, building request URLs from names, keeping credentials on the right host, and quoting the rare command line that has to be a string. It has no runtime dependencies.
 
-> **Prototype.** This package is not published on npm and nothing uses it yet. Whether it will be is undecided, and the API may change. The [README](https://github.com/kud/cli-safe#-quick-start) says how to build it from a checkout.
-
 ## What's here
 
 - [🧼 Terminal](/projects/cli-safe/docs/terminal) — `sanitizeForTerminal` and `isTTYSafe`

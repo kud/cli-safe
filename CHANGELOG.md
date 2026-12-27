@@ -4,9 +4,7 @@ All notable changes to this project are documented here.
 
 ---
 
-## 0.1.0 — Unreleased
-
-A prototype: not published on npm and not in use.
+## 0.1.0 — 2026-12-27
 
 ### Highlights
 
@@ -18,7 +16,7 @@ A prototype: not published on npm and not in use.
 
 ### Security
 
-Corrected while still a prototype:
+Hardened before the 0.1.0 release:
 
 - Error messages carried refused path segments, URL schemes and hosts, file paths, and, through Node's own errors, header values, URL credentials and secret data of the wrong type.
 - `allowLocalhost` accepted `*.localhost`, which the system resolver may send elsewhere. It now means `localhost`, `127.0.0.0/8` and `[::1]` only.
