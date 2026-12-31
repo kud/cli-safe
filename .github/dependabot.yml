@@ -19,6 +19,13 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 2
+    ignore:
+      # Waits for tsup to build declarations with TypeScript 7.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # Waits for Node 26 to join the test matrix in ci.yml.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-patch:
         patterns: ["*"]
